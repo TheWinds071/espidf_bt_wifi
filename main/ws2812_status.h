@@ -9,6 +9,7 @@ extern "C" {
 
 esp_err_t ws2812_status_init(void);
 void ws2812_status_set_ble_connected(bool connected);
+void ws2812_status_flash_rx(void);
 void ws2812_status_flash_tx(void);
 
 #ifdef __cplusplus

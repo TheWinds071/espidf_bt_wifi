@@ -26,6 +26,8 @@ static uint8_t s_addr_type;
 static uint16_t s_echo_chr_val_handle;
 static uint8_t s_echo_value[BLE_ECHO_MAX_VALUE_LEN];
 static uint16_t s_echo_value_len;
+static uint16_t s_notify_conn_handle;
+static bool s_notify_enabled;
 
 static const ble_uuid128_t s_echo_service_uuid =
     BLE_UUID128_INIT(0x71, 0x32, 0x59, 0x10, 0x43, 0x8a, 0x4a, 0x93,
@@ -71,8 +73,15 @@ static int ble_echo_access(uint16_t conn_handle, uint16_t attr_handle,
                  conn_handle, flat_len, s_echo_value_len);
         ESP_LOG_BUFFER_HEXDUMP(TAG, incoming, flat_len, ESP_LOG_INFO);
 
-        ble_gatts_chr_updated(s_echo_chr_val_handle);
-        ws2812_status_flash_tx();
+        ws2812_status_flash_rx();
+        if (s_notify_enabled && s_notify_conn_handle == conn_handle) {
+            rc = ble_gatts_notify(conn_handle, s_echo_chr_val_handle);
+            if (rc == 0) {
+                ws2812_status_flash_tx();
+            } else {
+                ESP_LOGW(TAG, "notify failed: rc=%d conn=%u", rc, conn_handle);
+            }
+        }
         return 0;
     }
 
@@ -105,6 +114,12 @@ static int ble_echo_gap_event(struct ble_gap_event *event, void *arg)
         ESP_LOGI(TAG, "connect status=%d conn_handle=%u",
                  event->connect.status, event->connect.conn_handle);
         ws2812_status_set_ble_connected(event->connect.status == 0);
+        if (event->connect.status == 0) {
+            s_notify_conn_handle = event->connect.conn_handle;
+        } else {
+            s_notify_conn_handle = 0;
+            s_notify_enabled = false;
+        }
         if (event->connect.status != 0) {
             ble_echo_advertise();
         }
@@ -113,6 +128,8 @@ static int ble_echo_gap_event(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_DISCONNECT:
         ESP_LOGI(TAG, "disconnect reason=%d", event->disconnect.reason);
         ws2812_status_set_ble_connected(false);
+        s_notify_conn_handle = 0;
+        s_notify_enabled = false;
         ble_echo_advertise();
         return 0;
 
@@ -121,6 +138,10 @@ static int ble_echo_gap_event(struct ble_gap_event *event, void *arg)
                  event->subscribe.conn_handle,
                  event->subscribe.attr_handle,
                  event->subscribe.cur_notify);
+        if (event->subscribe.attr_handle == s_echo_chr_val_handle) {
+            s_notify_conn_handle = event->subscribe.conn_handle;
+            s_notify_enabled = event->subscribe.cur_notify != 0;
+        }
         return 0;
 
     case BLE_GAP_EVENT_ADV_COMPLETE:
@@ -217,6 +238,8 @@ esp_err_t ble_echo_start(void)
 
     memcpy(s_echo_value, BLE_ECHO_PREFIX, sizeof(BLE_ECHO_PREFIX) - 1);
     s_echo_value_len = sizeof(BLE_ECHO_PREFIX) - 1;
+    s_notify_conn_handle = 0;
+    s_notify_enabled = false;
 
     nimble_port_init();
 

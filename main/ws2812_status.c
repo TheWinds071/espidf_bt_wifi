@@ -12,15 +12,23 @@
 #define WS2812_RMT_RESOLUTION_HZ 10000000
 #define WS2812_TASK_STACK_SIZE 3072
 #define WS2812_TASK_PRIORITY 4
-#define WS2812_FLASH_MS 80
+#define WS2812_EVENT_FLASH_MS 100
+#define WS2812_EVENT_GAP_MS 50
 #define WS2812_BREATH_STEP_MS 25
+#define WS2812_BREATH_PHASE_MAX 80
+#define WS2812_DISCONNECTED_RED_MIN 1
+#define WS2812_DISCONNECTED_RED_MAX 12
+#define WS2812_RX_BLUE_BRIGHTNESS 10
+#define WS2812_TX_GREEN_BRIGHTNESS 10
 
 static const char *TAG = "ws2812";
 static rmt_channel_handle_t s_led_chan;
 static rmt_encoder_handle_t s_led_encoder;
 static TaskHandle_t s_led_task;
 static volatile bool s_ble_connected;
-static volatile TickType_t s_flash_until_tick;
+static volatile TickType_t s_rx_flash_until_tick;
+static volatile TickType_t s_tx_flash_from_tick;
+static volatile TickType_t s_tx_flash_until_tick;
 
 static esp_err_t ws2812_apply_rgb(uint8_t red, uint8_t green, uint8_t blue)
 {
@@ -50,9 +58,15 @@ static void ws2812_task(void *arg)
 
     while (1) {
         TickType_t now = xTaskGetTickCount();
-        if (now < s_flash_until_tick) {
-            ws2812_apply_rgb(72, 72, 72);
-            vTaskDelay(pdMS_TO_TICKS(WS2812_BREATH_STEP_MS));
+        if (now < s_rx_flash_until_tick) {
+            ws2812_apply_rgb(0, 0, WS2812_RX_BLUE_BRIGHTNESS);
+            vTaskDelay(pdMS_TO_TICKS(WS2812_EVENT_FLASH_MS));
+            continue;
+        }
+
+        if (now >= s_tx_flash_from_tick && now < s_tx_flash_until_tick) {
+            ws2812_apply_rgb(0, WS2812_TX_GREEN_BRIGHTNESS, 0);
+            vTaskDelay(pdMS_TO_TICKS(WS2812_EVENT_FLASH_MS));
             continue;
         }
 
@@ -62,10 +76,12 @@ static void ws2812_task(void *arg)
             continue;
         }
 
-        int level = phase < 40 ? phase : (80 - phase);
-        uint8_t brightness = (uint8_t)(2 + level * 2);
-        ws2812_apply_rgb(brightness / 8, brightness / 4, brightness);
-        phase = (phase + 1) % 80;
+        int level = phase < (WS2812_BREATH_PHASE_MAX / 2) ? phase : (WS2812_BREATH_PHASE_MAX - phase);
+        uint8_t red = (uint8_t)(WS2812_DISCONNECTED_RED_MIN +
+                                (level * (WS2812_DISCONNECTED_RED_MAX - WS2812_DISCONNECTED_RED_MIN)) /
+                                    (WS2812_BREATH_PHASE_MAX / 2));
+        ws2812_apply_rgb(red, 0, 0);
+        phase = (phase + 1) % WS2812_BREATH_PHASE_MAX;
         vTaskDelay(pdMS_TO_TICKS(WS2812_BREATH_STEP_MS));
     }
 }
@@ -92,7 +108,9 @@ esp_err_t ws2812_status_init(void)
     ESP_RETURN_ON_ERROR(rmt_enable(s_led_chan), TAG, "enable RMT channel failed");
 
     s_ble_connected = false;
-    s_flash_until_tick = 0;
+    s_rx_flash_until_tick = 0;
+    s_tx_flash_from_tick = 0;
+    s_tx_flash_until_tick = 0;
 
     ws2812_apply_rgb(0, 0, 0);
 
@@ -110,7 +128,18 @@ void ws2812_status_set_ble_connected(bool connected)
     s_ble_connected = connected;
 }
 
+void ws2812_status_flash_rx(void)
+{
+    TickType_t now = xTaskGetTickCount();
+    s_rx_flash_until_tick = now + pdMS_TO_TICKS(WS2812_EVENT_FLASH_MS);
+}
+
 void ws2812_status_flash_tx(void)
 {
-    s_flash_until_tick = xTaskGetTickCount() + pdMS_TO_TICKS(WS2812_FLASH_MS);
+    TickType_t now = xTaskGetTickCount();
+    TickType_t start_tick = now < s_rx_flash_until_tick
+                                ? s_rx_flash_until_tick + pdMS_TO_TICKS(WS2812_EVENT_GAP_MS)
+                                : now;
+    s_tx_flash_from_tick = start_tick;
+    s_tx_flash_until_tick = start_tick + pdMS_TO_TICKS(WS2812_EVENT_FLASH_MS);
 }
