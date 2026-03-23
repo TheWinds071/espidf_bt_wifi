@@ -10,10 +10,12 @@
 
 static const char *TAG = "led_encoder";
 
+// 私有编码器对象：内部串联了字节编码器和复位脉冲编码器。
 typedef struct {
     rmt_encoder_t base;
     rmt_encoder_t *bytes_encoder;
     rmt_encoder_t *copy_encoder;
+    // 状态机用于区分当前是在发送像素数据还是结尾复位码。
     int state;
     rmt_symbol_word_t reset_code;
 } rmt_led_strip_encoder_t;
@@ -36,6 +38,7 @@ static size_t rmt_encode_led_strip(
 
     switch (led_encoder->state) {
     case 0:
+        // 先把 GRB 字节流编码成 WS2812 所需的高低电平时序。
         encoded_symbols += bytes_encoder->encode(bytes_encoder, channel, primary_data, data_size, &session_state);
         if (session_state & RMT_ENCODING_COMPLETE) {
             led_encoder->state = 1;
@@ -46,6 +49,7 @@ static size_t rmt_encode_led_strip(
         }
         /* fall through */
     case 1:
+        // 再补上 WS2812 锁存所需的低电平复位时间。
         encoded_symbols += copy_encoder->encode(
             copy_encoder,
             channel,
@@ -71,6 +75,7 @@ out:
 static esp_err_t rmt_del_led_strip_encoder(rmt_encoder_t *encoder)
 {
     rmt_led_strip_encoder_t *led_encoder = __containerof(encoder, rmt_led_strip_encoder_t, base);
+    // 先释放内部子编码器，再释放外层封装对象。
     rmt_del_encoder(led_encoder->bytes_encoder);
     rmt_del_encoder(led_encoder->copy_encoder);
     free(led_encoder);
@@ -81,6 +86,7 @@ RMT_ENCODER_FUNC_ATTR
 static esp_err_t rmt_led_strip_encoder_reset(rmt_encoder_t *encoder)
 {
     rmt_led_strip_encoder_t *led_encoder = __containerof(encoder, rmt_led_strip_encoder_t, base);
+    // 同时复位两个子编码器，确保下一次发送从干净状态开始。
     rmt_encoder_reset(led_encoder->bytes_encoder);
     rmt_encoder_reset(led_encoder->copy_encoder);
     led_encoder->state = RMT_ENCODING_RESET;
@@ -96,10 +102,12 @@ esp_err_t rmt_new_led_strip_encoder(const led_strip_encoder_config_t *config, rm
     led_encoder = rmt_alloc_encoder_mem(sizeof(rmt_led_strip_encoder_t));
     ESP_GOTO_ON_FALSE(led_encoder, ESP_ERR_NO_MEM, err, TAG, "no mem for led strip encoder");
 
+    // 填充 RMT 驱动要求的通用编码器接口。
     led_encoder->base.encode = rmt_encode_led_strip;
     led_encoder->base.del = rmt_del_led_strip_encoder;
     led_encoder->base.reset = rmt_led_strip_encoder_reset;
 
+    // 根据调用方提供的时钟分辨率，把 WS2812 位时序换算成 RMT tick。
     rmt_bytes_encoder_config_t bytes_encoder_config = {
         .bit0 = {
             .level0 = 1,
@@ -120,6 +128,7 @@ esp_err_t rmt_new_led_strip_encoder(const led_strip_encoder_config_t *config, rm
     rmt_copy_encoder_config_t copy_encoder_config = {};
     ESP_GOTO_ON_ERROR(rmt_new_copy_encoder(&copy_encoder_config, &led_encoder->copy_encoder), err, TAG, "create copy encoder failed");
 
+    // WS2812 需要大于 50us 的低电平来锁存前面发送的像素数据。
     uint32_t reset_ticks = config->resolution / 1000000 * 50 / 2;
     led_encoder->reset_code = (rmt_symbol_word_t) {
         .level0 = 0,
@@ -133,6 +142,7 @@ esp_err_t rmt_new_led_strip_encoder(const led_strip_encoder_config_t *config, rm
 
 err:
     if (led_encoder) {
+        // 返回错误前，清理已经部分创建成功的子编码器资源。
         if (led_encoder->bytes_encoder) {
             rmt_del_encoder(led_encoder->bytes_encoder);
         }
