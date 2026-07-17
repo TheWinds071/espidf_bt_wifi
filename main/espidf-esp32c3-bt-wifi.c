@@ -5,6 +5,7 @@
 
 // BLE 服务启动入口定义在 bt.c 中。
 esp_err_t ble_echo_start(void);
+esp_err_t ble_echo_send(const uint8_t *data, size_t len);
 
 static const char *TAG = "app_main";
 
@@ -17,7 +18,7 @@ void app_main(void)
     }
 
     // 在 BLE 开始收数据前先把外部串口准备好。
-    esp_err_t serial_err = serial_echo_init();
+    esp_err_t serial_err = serial_echo_init(ble_echo_send);
     if (serial_err != ESP_OK) {
         ESP_LOGE(TAG, "Serial init failed: %s", esp_err_to_name(serial_err));
     }
